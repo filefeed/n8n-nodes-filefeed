@@ -1,0 +1,26 @@
+{
+	"node": "n8n-nodes-filefeed.fileFeed",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": [
+		"Data & Storage"
+	],
+	"resources": {
+		"credentialDocumentation": [
+			{
+				"url": "https://github.com/filefeed/n8n-nodes-filefeed?tab=readme-ov-file#credentials"
+			}
+		],
+		"primaryDocumentation": [
+			{
+				"url": "https://github.com/filefeed/n8n-nodes-filefeed?tab=readme-ov-file"
+			}
+		]
+	},
+	"alias": [
+		"sftp",
+		"file transfer",
+		"csv",
+		"file feed"
+	]
+}

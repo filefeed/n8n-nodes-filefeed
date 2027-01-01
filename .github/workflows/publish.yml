@@ -1,0 +1,94 @@
+# Publishes this n8n community node package to npm when a version tag is pushed.
+#
+# n8n accepts a community node for verification only when it was published by
+# a GitHub Actions workflow with an npm provenance statement. Provenance lets
+# anyone check that a package was built by this workflow, from this repository
+# and commit.
+#
+# Based on the publish workflow of n8n-io/n8n-nodes-starter. The changes:
+# the install runs no install scripts and uses no cache, the tag is compared
+# with the version, and the tests run before the publish.
+#
+# One-time setup
+#
+# Option A, npm Trusted Publishing (no long-lived secret):
+#   1. Log in to npmjs.com and open the settings of the package.
+#   2. Under "Trusted Publishers", add a publisher:
+#        Repository owner: filefeed
+#        Repository name:  n8n-nodes-filefeed
+#        Workflow name:    publish.yml
+#        Environment:      (leave blank)
+#   3. Leave the secret NPM_TOKEN unset in this repository.
+#
+# Option B, an npm access token (needed for the very first version, because
+# the settings in option A belong to a package that exists):
+#   1. On npmjs.com create a Granular Access Token with read and write
+#      permission for packages.
+#   2. In GitHub: Settings, Secrets and variables, Actions, New secret.
+#      Name it NPM_TOKEN.
+#   3. After the first version is out, set up option A and delete the secret.
+#
+# Both options publish with provenance.
+#
+# How to release
+#
+# See "Development" in README.md. In short: the version in package.json and a
+# section in CHANGELOG.md are committed first, then a tag with that version is
+# pushed. The tag must be the version, with no "v" in front: the job stops
+# before the install when it is not.
+#
+# `npm run release` first checks that it runs in GitHub Actions and then
+# starts n8n's command. In this job that command runs lint and build and then
+# `npm publish` with provenance. It needs @n8n/node-cli 0.23.0 or later.
+
+name: Publish
+
+on:
+  push:
+    tags:
+      # Matches 0.1.0, 1.2.3, 2.0.0-rc.1
+      - '*.*.*'
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+
+    permissions:
+      # Needed for the OIDC token of the npm provenance statement.
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          # No cache here: the job that publishes installs from the registry.
+
+      # The job publishes the version of package.json, so the tag must say
+      # the same.
+      - name: Check that the tag is the version
+        run: 'node scripts/check-tag.js'
+
+      # No install scripts: this job holds the right to publish, and lint,
+      # build and tests do not need them.
+      - name: Install dependencies
+        run: 'npm ci --ignore-scripts'
+
+      - name: Run build
+        run: 'npm run build'
+
+      - name: Run tests
+        run: 'node --test "test/*.test.js"'
+
+      - name: Release
+        # Option A: NPM_TOKEN is unset and npm uses the OIDC exchange.
+        # Option B: NPM_TOKEN is set and is written to the npm config first.
+        run: |
+          [ -n "$NPM_TOKEN" ] && npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          npm run release
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
