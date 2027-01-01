@@ -94,6 +94,16 @@ Overwrite:
 - The node checks the name itself before it writes. Another writer can still take the name in the moment between the check and the write.
 - The check is about files. A folder is not checked. When you move or rename a folder onto a folder that exists, FileFeed merges the two, and a file that has the same name in both is replaced, also with Overwrite off.
 
+Paths that come from an expression:
+
+- A path is often an expression, and an expression has no value when the node before it found nothing. Then `/{{ $json.name }}` is `/` and `inbox/{{ $json.name }}` is `inbox/`.
+- Download, Get Download Link, Delete, Move and Rename work on one file or folder. For them an empty path never means the root folder: the node stops with "'File Path' is empty", or "'Path' is empty" and "'New Path' is empty" for Move and Rename, and sends nothing.
+- For the same operations a path that ends with `/` or has `//` in it is refused with "'File Path' has an empty part", or the name of the field in place of File Path. Read loosely it would be the folder in place of the file, or another file. Write a folder without `/` at the end.
+- One `/` in front is fine, so `{{ $json.folder }}/a.csv` with no folder is `a.csv` in the root folder. The node cannot see that an expression stood there. It cannot see an empty value inside a name either: `inbox/{{ $json.name }}.csv` with no name is `inbox/.csv`. Check such an expression before the node runs.
+- Get Many, Upload and Create Folder take a folder. One `/` at the end is fine: `inbox/` is the folder `inbox`. A folder path with `//` in it is refused, so Upload to `clients/{{ $json.id }}/in` with no id does not write into `clients/in`.
+- For Get Many and Upload `/` is the root folder. The field is required, so n8n asks for a value when it is left empty. An expression that comes out empty is read as the root folder: Get Many then lists the root folder and Upload writes into it. Check the expression before you act on such a list.
+- In every path a part that starts or ends with a space is refused with "'File Path' has a part that starts or ends with a space", or the name of the field. Spaces around the whole path are dropped.
+
 An upload of a part is tried again, three times in total, when the storage answers with a 5xx status or with 429, or when the network fails. Any other 4xx answer is final. When a large upload fails for good, the node asks FileFeed to drop the parts that were sent.
 
 ### Pipeline Run
@@ -113,10 +123,20 @@ A share link is a web link for someone who has no SFTP program.
 
 | Operation | What it does |
 |---|---|
-| Create | Creates a download link for a file or a folder, or an upload link for a folder. Options: name, password, expiry date, "never expires", maximum number of uses, and for upload links a maximum file size. |
+| Create | Creates a download link for one file or folder, a download link for the whole connection, or an upload link for a folder. Options: name, password, expiry date, "never expires", maximum number of uses, and for upload links a maximum file size. |
 | Get | Returns one share link. |
 | Get Many | Lists share links. Filters: connection ID, link type, status. |
 | Revoke | Switches a link off permanently. |
+
+Link types of Create:
+
+| Link Type | What the visitor gets | Path |
+|---|---|---|
+| Download Link for a File or Folder | One file, or the files of one folder. | **Path** is required. An empty path, `/`, and a path that ends with `/` or has `//` in it are refused, and no link is made. |
+| Download Link for the Whole Connection | Every file of the connection. | No path field. This is the only way to share everything. |
+| Upload Link | A page to upload files into a folder. The visitor sees no file, and an upload never replaces a file. | **Folder Path** is required. `/` is the root folder, and so is an expression that comes out empty. A path with `//` in it is refused. |
+
+A download link never falls back to the whole connection. When **Path** is an expression with no value, the node stops with "'Path' is empty, so the link would open every file of the connection".
 
 The address of a link is returned once, by Create. Store it in your workflow if you need it later. Get and Get Many return the link without its address.
 
@@ -144,6 +164,7 @@ What you should know:
 - File Uploaded is found by a regular check of the storage. Expect the event about a minute after the upload.
 - File Uploaded does not fire for files in a folder that a pipeline reads, and not for files that were there before the workflow was activated.
 - The only filter of File Uploaded is the connection. To filter by folder or file name, add an IF node after the trigger.
+- A file that is replaced under the same name is a new arrival and starts the workflow again. The two events have the same `path` and differ in `lastModified`, and in `etag` when the content changed. When a file is replaced more than once between two checks, FileFeed reports only the version it finds, so expect one event for them. File > Download reads the file as it is at that moment, which can be a newer version than the one in the event.
 - FileFeed sends each event once. If n8n is not reachable at that moment, the event is not sent again. To find what you missed, use File > Get Many or Pipeline Run > Get Many on a schedule.
 - When someone deletes the webhook or its notification in the FileFeed dashboard, the workflow stops starting and n8n does not notice. Deactivate the workflow and activate it again: the activation registers both again.
 - The event holds no file content. Use File > Download with `connectionId` and `path` from the event to read the file, or Pipeline Run > Get Rows with `id` to read the rows.
@@ -177,7 +198,7 @@ Send a report to someone without an SFTP program:
 
 1. A node that makes the report as binary data.
 2. **FileFeed**, resource File, operation Upload.
-3. **FileFeed**, resource Share Link, operation Create, link type Download Link, with the path from step 2. The output holds `url`.
+3. **FileFeed**, resource Share Link, operation Create, link type Download Link for a File or Folder, with the path from step 2. The output holds `url`.
 
 ## Errors
 
@@ -187,6 +208,10 @@ The node turns the answers of the API into messages that say what to do.
 |---|---|
 | Wrong or missing key | "FileFeed did not accept the API key" |
 | Object not found | "The connection was not found", "The file was not found", and so on |
+| A path for one file or folder is empty | "'File Path' is empty", or the name of the field in place of File Path. Nothing is sent to FileFeed. |
+| A path for one file or folder ends with `/` or has `//` in it, or a folder path has `//` in it | "'File Path' has an empty part", or the name of the field in place of File Path. Nothing is sent to FileFeed. |
+| A part of a path starts or ends with a space | "'File Path' has a part that starts or ends with a space", or the name of the field in place of File Path. Nothing is sent to FileFeed. |
+| A download link has no path | "'Path' is empty, so the link would open every file of the connection", with the hint to choose the link type for the whole connection |
 | A file with that name exists | "A file named "inbox/report.csv" already exists", with the hint to turn on Overwrite |
 | The plan of the workspace does not allow more | "The plan limit of this FileFeed workspace is reached", with the text FileFeed sent |
 | A feature is off for the workspace | "This feature is not turned on for the FileFeed workspace" |
@@ -199,7 +224,8 @@ With **Continue On Fail**, a failed item comes out with the fields `error` and `
 - Pipeline Run > Get Rows reads the rows page by page, and FileFeed reads the whole file of the run for each page. Return All on a run with very many rows is slow.
 - Share Link > Create: an **Expires At** value with a time and no time zone is read in the time zone of the Node process that runs n8n. A value that is only a date is read as midnight UTC. Give the value with a time zone, for example `2027-03-01T12:00:00Z`, when the hour matters.
 - The trigger does not refuse a second copy of a request that was signed by FileFeed. If a repeated event would do harm in your workflow, keep the `deliveryId` values you have seen and drop a repeated one.
-- When an activation fails half way and FileFeed cannot be reached for the clean-up, a webhook can stay in the workspace. For File Uploaded its name starts with "n8n:". For Pipeline Run Finished its name starts with "Zapier Pipeline Run Events": FileFeed gives it that name and the node renames it only in its last call. Remove it in the FileFeed dashboard.
+- When an activation fails half way, the node removes the webhook it made. After "too many requests", a fault of the server or a broken connection it tries a second time. When that fails too, or FileFeed refuses the first attempt for another reason, a webhook can stay in the workspace. It starts no workflow, because n8n stored nothing for it. For File Uploaded its name starts with "n8n:". For Pipeline Run Finished its name starts with "Zapier Pipeline Run Events": FileFeed gives it that name and the node renames it only in its last call. Remove it in the FileFeed dashboard. Until then a webhook left for Pipeline Run Finished keeps sending run events to the address of n8n. n8n starts nothing for them: it answers 404 while the workflow is not active, and 401 when it is, because they are signed with another secret.
+- A file or folder whose name starts or ends with a space cannot be named in a path of this node. The node refuses such a path, so that it never acts on a neighbour whose name has no space.
 - A 409 for a folder that belongs to a pipeline cannot be overridden from this node. Make that change in the FileFeed dashboard.
 
 ## Compatibility
@@ -214,20 +240,22 @@ With **Continue On Fail**, a failed item comes out with the fields `error` and `
 
 This is what was checked for version 0.1.0.
 
-Tested against a stand-in API (`npm test`, 131 tests):
+Tested against a stand-in API (`npm test`, 146 tests):
 
 - Every operation of every resource, with paging and limits.
 - Every error message in the table above.
 - Upload in one request and in parts, from memory and as a stream, with retries, an empty file, and the clean-up after a failure.
 - The rules for addresses: the key goes to the Base URL only, over https or to the local machine, and no redirect is followed. Storage addresses must be https.
-- The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter.
-- A fault-injection pass (`npm run test:mutation`): 70 deliberate faults in the built code, each one caught by at least one test.
+- The rules for paths: an empty path, `/`, `//`, a path with an empty part and a part with a space around it, for every operation with a path and for the three link types, also with no link type given.
+- The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter, and a start that meets "too many requests" half way, with a clean-up that works, one that is refused once, and one that is refused for good.
+- A fault-injection pass (`npm run test:mutation`): 96 deliberate faults in the built code, each one caught by at least one test.
 
-Tested in a real n8n (3.7.9 in Docker) against the same stand-in, with the code of this version:
+Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help.
 
 - n8n loads both nodes and the credential type.
 - The credential test of n8n accepts a valid key and refuses a wrong one. It sends nothing to a Base URL on plain http, also not to `0.0.0.0` or to a name that only starts like the local machine, and nothing to a Base URL with a user name in it. It does not follow a redirect. A Base URL with spaces around it works.
 - One workflow run: Upload, Download with equal content, Connection > Get Many, Pipeline Run > Get Many.
+- One workflow run for the path rules, with expressions that have no value: a download link with the path `/{{ $json.missing }}` or `{{ $json.missing }}` is refused, and so are a download link and a Move with `reports/{{ $json.missing }}` and a Delete with `/{{ $json.missing }}`. Nothing reaches the stand-in for them. The three link types each make their link.
 - The trigger for File Uploaded: publishing the workflow registers the webhook and the notification, a signed request starts the workflow, a request with no signature, a wrong signature or a changed body gets 401, and unpublishing the workflow removes both.
 
 Tested against the live FileFeed API with a demo workspace. This was done with an earlier build of this version, before the credential got its address rules and before a review changed other details. It was not repeated after that:
@@ -246,13 +274,15 @@ Not tested against the live API, only against the stand-in:
 - Share Link > Create for an upload link, with a password, and "never expires".
 - Connection > Create with SSH public keys.
 - The trigger for Pipeline Run Finished.
+- What FileFeed sends when a file is replaced under the same name. The sentence above about it was read in the FileFeed code.
 - A real event from FileFeed that reaches the trigger. This needs an n8n with a public address. The signature check was tested with requests signed the way the FileFeed code signs them.
 - The answers for a plan limit, for a feature that is off, for a folder of a pipeline and for a webhook address that FileFeed refuses. The stand-in answers with the texts of the FileFeed code.
 - An empty file that FileFeed wants in parts.
 
 Not tested at all:
 
-- The nodes in the n8n editor by hand: the look of the fields, the connection picker, the trigger in "listen for test event" mode.
+- Paths with a backslash, with `%2F`, or with a character that cannot be seen, such as a zero width space. The node sends them as they are written.
+- The nodes in the n8n editor by hand: the look of the fields, that Path and Folder Path show and hide with the link type, the connection picker, the trigger in "listen for test event" mode.
 - Use as a tool by an AI agent.
 - n8n Cloud.
 - The two GitHub workflows. They have not run yet.

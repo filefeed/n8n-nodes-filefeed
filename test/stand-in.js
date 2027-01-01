@@ -714,6 +714,7 @@ function createStandIn(options = {}) {
 				headers: request.headers,
 				body: path.startsWith('/storage/') ? undefined : body,
 				size: bytes.length,
+				at: Date.now(),
 			});
 
 			const fault = state.faults.find(
@@ -721,6 +722,11 @@ function createStandIn(options = {}) {
 			);
 			if (fault) {
 				fault.times -= 1;
+				// Status 0 stands for a connection that breaks before any answer.
+				if (fault.status === 0) {
+					request.socket.destroy();
+					return;
+				}
 				const payload = typeof fault.body === 'string' ? fault.body : JSON.stringify(fault.body ?? {});
 				response.writeHead(fault.status, { 'content-type': 'application/json', ...fault.headers });
 				response.end(payload);

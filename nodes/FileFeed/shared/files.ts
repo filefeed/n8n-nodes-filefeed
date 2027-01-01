@@ -27,18 +27,44 @@ interface UploadTicket extends IDataObject {
 	parts?: Array<{ partNumber: number; url: string }>;
 }
 
-/** "a//b/" and "/a/b" both mean "a/b". The root is the empty string. */
+interface PathOptions {
+	/** The root folder is a valid answer. */
+	allowRoot?: boolean;
+	/**
+	 * The path names one file or one folder that an operation reads, changes,
+	 * removes or hands out. A "/" at its end is then an empty part too. Without
+	 * this the path is a folder, which is often written with a "/" at the end.
+	 */
+	exact?: boolean;
+	/** Another text for an empty path, where "empty" needs more words. */
+	whenEmpty?: { message: string; description: string };
+}
+
+/**
+ * "/a/b" means "a/b", and for a folder "a/b/" does too. The root is the empty
+ * string.
+ *
+ * A path is most often an expression, and an expression with no value leaves
+ * a hole: "/{{name}}" becomes "/", "reports/{{name}}" becomes "reports/" and
+ * "a/{{name}}/b.csv" becomes "a//b.csv". Read loosely, each of them points at
+ * more than was meant, or at another place. So the root is a valid answer
+ * only where a caller says so, and a hole is refused. A hole in front of the
+ * path cannot be told from the common "/a/b", so that one is not seen.
+ *
+ * A part is sent as it is written. A part with a space at its start or end
+ * is refused: without the space it would be the name of another object.
+ */
 export function normalizePath(
 	context: IExecuteFunctions,
 	raw: unknown,
 	displayName: string,
 	itemIndex: number,
-	options: { allowRoot?: boolean } = {},
+	options: PathOptions = {},
 ): string {
-	const segments = String(raw ?? '')
-		.split('/')
-		.map((segment) => segment.trim())
-		.filter((segment) => segment !== '');
+	const text = String(raw ?? '').trim();
+	const asWritten = text.split('/');
+	const parts = asWritten.map((segment) => segment.trim());
+	const segments = parts.filter((segment) => segment !== '');
 	if (segments.includes('..') || segments.includes('.')) {
 		throw new NodeOperationError(
 			context.getNode(),
@@ -52,11 +78,41 @@ export function normalizePath(
 	}
 	const path = segments.join('/');
 	if (!path && !options.allowRoot) {
-		throw new NodeOperationError(context.getNode(), `'${displayName}' is empty`, {
+		throw new NodeOperationError(
+			context.getNode(),
+			options.whenEmpty?.message ?? `'${displayName}' is empty`,
+			{
+				itemIndex,
+				description:
+					options.whenEmpty?.description ??
+					'Write the path from the root folder of the connection, for example "inbox/report.csv".',
+			},
+		);
+	}
+	if (!path) return path;
+
+	// One "/" in front is a common way to write a path, and so is one "/" at
+	// the end of a folder. Neither is a hole.
+	let written = parts[0] === '' ? parts.slice(1) : parts;
+	if (!options.exact && written[written.length - 1] === '') written = written.slice(0, -1);
+	if (written.includes('')) {
+		const where = options.exact ? 'ends with "/" or has "//" in it' : 'has "//" in it';
+		const advice = options.exact ? ' Write the path of a folder without "/" at the end.' : '';
+		throw new NodeOperationError(context.getNode(), `'${displayName}' has an empty part`, {
 			itemIndex,
-			description:
-				'Write the path from the root folder of the connection, for example "inbox/report.csv".',
+			description: `The path "${text.slice(0, 200)}" ${where}. When a part of the path comes from an expression, that part has no value here.${advice}`,
 		});
+	}
+	const spaced = asWritten.find((part) => part !== part.trim());
+	if (spaced !== undefined) {
+		throw new NodeOperationError(
+			context.getNode(),
+			`'${displayName}' has a part that starts or ends with a space`,
+			{
+				itemIndex,
+				description: `The part "${spaced.slice(0, 200)}" of the path starts or ends with a space. Remove the space. A file or folder whose name starts or ends with a space cannot be named in this node.`,
+			},
+		);
 	}
 	return path;
 }

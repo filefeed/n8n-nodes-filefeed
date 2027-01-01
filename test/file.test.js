@@ -544,6 +544,111 @@ test('File: a path with ".." is refused before any request', async (t) => {
 	assert.equal(api.state.requests.length, 0);
 });
 
+// What a path that is an expression becomes when the earlier node found nothing.
+const ROOT_FORMS = ['', '/', '//', '   ', ' / ', `/${''}`, null];
+const HOLES = ['inbox/', 'inbox//a.csv', '//inbox/a.csv', 'inbox/ /a.csv', `inbox/${''}`];
+// Every field that names one file or folder an operation reads, changes, removes or hands out.
+const ONE_TARGET = [
+	['delete', 'filePath', 'File Path', {}],
+	['download', 'filePath', 'File Path', { binaryPropertyName: 'data' }],
+	['getDownloadLink', 'filePath', 'File Path', {}],
+	['move', 'fromPath', 'Path', { toPath: 'archive/a.csv', options: { overwrite: true } }],
+	['move', 'toPath', 'New Path', { fromPath: 'inbox/a.csv', options: { overwrite: true } }],
+	['rename', 'path', 'Path', { newName: 'b.csv', options: { overwrite: true } }],
+];
+
+test('File: an empty path never means the root folder for an operation on one file or folder', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const connection = api.addConnection('Acme');
+	api.putFile(connection.id, 'inbox/a.csv', 'aaa');
+	api.putFile(connection.id, 'a.csv', 'root');
+	for (const [operation, field, label, rest] of [...ONE_TARGET, ['createFolder', 'newFolderPath', 'Folder Path', {}]]) {
+		for (const path of ROOT_FORMS) {
+			const error = await failure(baseUrl, file(connection, operation, { ...rest, [field]: path }));
+			assert.equal(error.message, `'${label}' is empty`, JSON.stringify([operation, field, path]));
+		}
+	}
+	assert.equal(api.state.requests.length, 0);
+	assert.deepEqual([...api.state.files.get(connection.id).keys()], ['inbox/a.csv', 'a.csv']);
+});
+
+test('File: a path with an empty part is refused for an operation on one file or folder', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const connection = api.addConnection('Acme');
+	api.putFile(connection.id, 'inbox/a.csv', 'aaa');
+	api.putFile(connection.id, 'a.csv', 'root');
+	// "inbox/{{name}}" with no name is the folder in place of one file, and
+	// "inbox/{{sub}}/a.csv" with no sub is another file than the one meant.
+	for (const [operation, field, label, rest] of ONE_TARGET) {
+		for (const path of HOLES) {
+			const error = await failure(baseUrl, file(connection, operation, { ...rest, [field]: path }));
+			assert.equal(error.message, `'${label}' has an empty part`, JSON.stringify([operation, field, path]));
+			assert.match(error.description, /expression/);
+		}
+	}
+	assert.equal(api.state.requests.length, 0);
+	assert.deepEqual([...api.state.files.get(connection.id).keys()], ['inbox/a.csv', 'a.csv']);
+
+	// One "/" in front and spaces around the path are fine.
+	const items = await run(baseUrl, file(connection, 'getDownloadLink', { filePath: ' /inbox/a.csv ' }));
+	assert.equal(items[0].json.path, 'inbox/a.csv');
+});
+
+test('File: a part of a path that starts or ends with a space is refused, so the node never acts on a neighbour', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const connection = api.addConnection('Acme');
+	// Two objects whose names differ only by a space.
+	api.putFile(connection.id, 'inbox/a.csv', 'the neighbour');
+	api.putFile(connection.id, 'inbox/ a.csv', 'the one that was written');
+	for (const [operation, field, label, rest] of ONE_TARGET) {
+		for (const [path, part] of [['inbox/ a.csv', ' a.csv'], ['inbox /a.csv', 'inbox '], ['/inbox/a.csv /b', 'a.csv '], ['inbox/\ta.csv', '\ta.csv']]) {
+			const error = await failure(baseUrl, file(connection, operation, { ...rest, [field]: path }));
+			assert.equal(error.message, `'${label}' has a part that starts or ends with a space`, JSON.stringify([operation, field, path]));
+			assert.ok(error.description.includes(`The part "${part}" of the path`), error.description);
+		}
+	}
+	for (const [operation, field, rest] of [['getAll', 'folderPath', { returnAll: true }], ['upload', 'folderPath', { binaryPropertyName: 'data', options: {} }], ['createFolder', 'newFolderPath', {}]]) {
+		const error = await failure(baseUrl, file(connection, operation, { ...rest, [field]: 'inbox /2027' }), { items: [binaryItem('x')] });
+		assert.equal(error.message, "'Folder Path' has a part that starts or ends with a space", operation);
+	}
+	assert.equal(api.state.requests.length, 0);
+	assert.deepEqual([...api.state.files.get(connection.id).keys()], ['inbox/a.csv', 'inbox/ a.csv']);
+});
+
+test('File: a folder path with "//" inside is refused for Get Many, Upload and Create Folder', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const connection = api.addConnection('Acme');
+	api.putFile(connection.id, 'clients/in/old.csv', 'x');
+	// "clients/{{id}}/in" with no id would read from, or write into, "clients/in".
+	for (const [operation, field, rest] of [['getAll', 'folderPath', { returnAll: true }], ['upload', 'folderPath', { binaryPropertyName: 'data', options: {} }], ['createFolder', 'newFolderPath', {}]]) {
+		for (const path of ['clients//in', '/clients//in/', 'clients/ /in', 'clients/in//', `clients/${''}/in`]) {
+			const error = await failure(baseUrl, file(connection, operation, { ...rest, [field]: path }), { items: [binaryItem('x')] });
+			assert.equal(error.message, "'Folder Path' has an empty part", JSON.stringify([operation, path]));
+			assert.match(error.description, /has "\/\/" in it\. When a part of the path comes from an expression/);
+		}
+	}
+	assert.equal(api.state.requests.length, 0);
+	assert.deepEqual([...api.state.files.get(connection.id).keys()], ['clients/in/old.csv']);
+});
+
+test('File: Get Many, Upload and Create Folder take one "/" at the end of a folder path, and Get Many and Upload the root', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const connection = api.addConnection('Acme');
+	api.putFile(connection.id, 'inbox/a.csv', 'aaa');
+	api.putFile(connection.id, 'a.csv', 'root');
+	// The root is the default of these fields, and a "/" at the end is how a folder is often written.
+	for (const folderPath of ['', '/', ' / ']) {
+		const listed = await run(baseUrl, file(connection, 'getAll', { folderPath, returnAll: true }));
+		assert.deepEqual(listed.map((item) => item.json.path ?? item.json.name).sort(), ['a.csv', 'inbox'], JSON.stringify(folderPath));
+	}
+	const inbox = await run(baseUrl, file(connection, 'getAll', { folderPath: 'inbox/', returnAll: true }));
+	assert.equal(inbox.length, 1);
+	await run(baseUrl, file(connection, 'upload', { folderPath: 'inbox/', binaryPropertyName: 'data', options: {} }), { items: [binaryItem('x', 'new.csv')] });
+	assert.ok(api.state.files.get(connection.id).has('inbox/new.csv'));
+	await run(baseUrl, file(connection, 'createFolder', { newFolderPath: 'inbox/2027/' }));
+	assert.ok(api.state.folders.get(connection.id).has('inbox/2027'));
+});
+
 // ---------------------------------------------------------------- Move, Rename, Create Folder, Delete
 
 test('File: Move moves a file and reports the new path', async (t) => {

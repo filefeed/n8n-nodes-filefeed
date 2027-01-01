@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { NodeApiError } = require('n8n-workflow');
-const { standIn, harness, API_KEY, FileFeedTrigger } = require('./setup.js');
+const { standIn, harness, API_KEY, FileFeedTrigger, apiSettings, shipped } = require('./setup.js');
 const { signedDelivery } = require('./stand-in.js');
 
 const WEBHOOK_URL = 'https://n8n.example.com/webhook/abc/webhook';
@@ -170,6 +170,91 @@ test('Trigger: when the secret cannot be read, the run subscription is removed a
 	assert.equal(error.httpCode, '500');
 	assert.equal(api.state.webhooks.size, 0);
 	assert.deepEqual(context.staticData, {});
+});
+
+const TOO_MANY = { statusCode: 429, message: 'ThrottlerException: Too Many Requests' };
+// The call after which a start is half done: a webhook exists, and the rest is still to come.
+const SECOND_STEPS = [
+	['the subscription', fileEvent(), 'POST', /^\/storage-events\/subscriptions$/],
+	['the read of the secret', runEvent(), 'GET', /\/secret$/],
+	['the new name', runEvent(), 'PATCH', /^\/webhooks\//],
+];
+
+test('Trigger: a start that meets "too many requests" half way removes the webhook again', async (t) => {
+	for (const [step, parameters, method, route] of SECOND_STEPS) {
+		const { api, baseUrl } = await standIn(t);
+		api.failNext(method, route, 429, TOO_MANY);
+		const context = hook(baseUrl, parameters);
+		const error = await lifecycle.create.call(context).catch((problem) => problem);
+		assert.ok(error instanceof NodeApiError, step);
+		assert.equal(error.httpCode, '429', step);
+		assert.equal(error.message, 'FileFeed is receiving too many requests', step);
+		assert.equal(api.state.webhooks.size, 0, step);
+		assert.equal(api.state.subscriptions.size, 0, step);
+		assert.deepEqual(context.staticData, {}, step);
+	}
+});
+
+test('Trigger: a clean-up that meets "too many requests" too is tried once more, and then given up with a warning', async (t) => {
+	for (const [step, parameters, method, route] of SECOND_STEPS) {
+		const { api, baseUrl } = await standIn(t);
+		api.failNext(method, route, 429, TOO_MANY);
+		api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY);
+		const context = hook(baseUrl, parameters);
+		const error = await lifecycle.create.call(context).catch((problem) => problem);
+		// The error of the start is the one to report, not the one of the clean-up.
+		assert.equal(error.message, 'FileFeed is receiving too many requests', step);
+		assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 2, step);
+		assert.equal(api.state.webhooks.size, 0, step);
+		assert.deepEqual(context.warnings, [], step);
+		assert.deepEqual(context.staticData, {}, step);
+	}
+
+	// Two refusals in a row: the webhook stays, and the log says which one.
+	const { api, baseUrl } = await standIn(t);
+	api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+	api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY, 2);
+	const context = hook(baseUrl, fileEvent());
+	const error = await lifecycle.create.call(context).catch((problem) => problem);
+	assert.equal(error.httpCode, '429');
+	assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 2);
+	assert.equal(api.state.webhooks.size, 1);
+	assert.equal(context.warnings.length, 1);
+	assert.equal(context.warnings[0].meta.webhookId, [...api.state.webhooks.keys()][0]);
+	// Nothing is stored, so the leftover webhook starts no workflow.
+	assert.deepEqual(context.staticData, {});
+});
+
+test('Trigger: the clean-up is tried a second time only when a wait can help', async (t) => {
+	// 0 stands for a connection that breaks before any answer.
+	for (const [status, attempts] of [[401, 1], [403, 1], [400, 1], [429, 2], [500, 2], [503, 2], [0, 2]]) {
+		const { api, baseUrl } = await standIn(t);
+		api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+		api.failNext('DELETE', /^\/webhooks\//, status, { statusCode: status, message: 'refused' });
+		const context = hook(baseUrl, fileEvent());
+		const error = await lifecycle.create.call(context).catch((problem) => problem);
+		assert.equal(error.httpCode, '429', String(status));
+		assert.equal(api.calls('DELETE', /^\/webhooks\//).length, attempts, String(status));
+		// A second attempt removes the webhook. Without one it stays, and the log says so.
+		assert.equal(api.state.webhooks.size, attempts === 2 ? 0 : 1, String(status));
+		assert.equal(context.warnings.length, attempts === 2 ? 0 : 1, String(status));
+	}
+});
+
+test('Trigger: the second clean-up attempt waits first, and the package ships a wait of one and a half seconds', async (t) => {
+	assert.equal(shipped.cleanupRetryDelayMs, 1500);
+	const { api, baseUrl } = await standIn(t);
+	const before = apiSettings.cleanupRetryDelayMs;
+	apiSettings.cleanupRetryDelayMs = 60;
+	t.after(() => {
+		apiSettings.cleanupRetryDelayMs = before;
+	});
+	api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+	api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY);
+	await lifecycle.create.call(hook(baseUrl, fileEvent())).catch(() => {});
+	const [first, second] = api.calls('DELETE', /^\/webhooks\//);
+	assert.ok(second.at - first.at >= 50, `the second attempt came ${second.at - first.at} ms after the first`);
+	assert.equal(api.state.webhooks.size, 0);
 });
 
 // ---------------------------------------------------------------- checkExists
