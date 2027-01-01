@@ -9,11 +9,12 @@ import type {
 	IWebhookFunctions,
 	IWebhookResponseData,
 } from 'n8n-workflow';
-import { jsonParse, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+import { jsonParse, NodeConnectionTypes, NodeOperationError, sleep } from 'n8n-workflow';
 import { connectionLocator } from './descriptions/shared';
 import { isValidSignature } from './shared/signature';
 import {
 	apiError,
+	apiSettings,
 	encodeSegment,
 	fileFeedApiCall,
 	fileFeedApiList,
@@ -72,6 +73,15 @@ async function unregister(context: IHookFunctions, registration: Registration): 
 		if (!gone) throw apiError(context, answer, { subject });
 	}
 	forget(registration);
+}
+
+/**
+ * A rate limit, a fault of the server and a broken connection can be over a
+ * moment later. Another refusal, a wrong key for one, stays what it is.
+ */
+function mayPassSoon(error: unknown): boolean {
+	const status = Number((error as { httpCode?: string | null }).httpCode);
+	return status === 429 || !(status >= 400 && status < 500);
 }
 
 /** Without the secret no request can be checked, so a webhook without one is not kept. */
@@ -310,9 +320,15 @@ export class FileFeedTrigger implements INodeType {
 						});
 					}
 				} catch (error) {
-					// Leave nothing half made in FileFeed.
+					// Leave nothing half made in FileFeed. What stopped the start, a
+					// rate limit for one, can stop the clean-up too, so it is tried
+					// once more after a short wait when the wait can help.
 					try {
-						await unregister(this, created);
+						await unregister(this, created).catch(async (firstError) => {
+							if (!mayPassSoon(firstError)) throw firstError;
+							await sleep(apiSettings.cleanupRetryDelayMs);
+							await unregister(this, created);
+						});
 					} catch (cleanupError) {
 						this.logger.warn('FileFeed Trigger: could not remove a half made webhook', {
 							webhookId: created.webhookId,

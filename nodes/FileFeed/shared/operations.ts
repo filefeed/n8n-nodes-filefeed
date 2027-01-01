@@ -255,7 +255,9 @@ async function fileGetAll(context: IExecuteFunctions, i: number): Promise<Operat
 
 async function fileDownload(context: IExecuteFunctions, i: number): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
-	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i);
+	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i, {
+		exact: true,
+	});
 	const field = String(context.getNodeParameter('binaryPropertyName', i, 'data')) || 'data';
 	const link = await getDownloadLink(context, i, connectionId, path);
 	const bytes = await readFileBytes(context, i, link);
@@ -282,7 +284,9 @@ async function fileGetDownloadLink(
 	i: number,
 ): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
-	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i);
+	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i, {
+		exact: true,
+	});
 	const link = await getDownloadLink(context, i, connectionId, path);
 	return { json: { connectionId, path, ...link } };
 }
@@ -311,8 +315,12 @@ async function fileUpload(context: IExecuteFunctions, i: number): Promise<Operat
 
 async function fileMove(context: IExecuteFunctions, i: number): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
-	const from = normalizePath(context, context.getNodeParameter('fromPath', i), 'Path', i);
-	const to = normalizePath(context, context.getNodeParameter('toPath', i), 'New Path', i);
+	const from = normalizePath(context, context.getNodeParameter('fromPath', i), 'Path', i, {
+		exact: true,
+	});
+	const to = normalizePath(context, context.getNodeParameter('toPath', i), 'New Path', i, {
+		exact: true,
+	});
 	const options = context.getNodeParameter('options', i, {}) as IDataObject;
 	await postWithOverwrite(
 		context,
@@ -328,7 +336,9 @@ async function fileMove(context: IExecuteFunctions, i: number): Promise<Operatio
 
 async function fileRename(context: IExecuteFunctions, i: number): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
-	const path = normalizePath(context, context.getNodeParameter('path', i), 'Path', i);
+	const path = normalizePath(context, context.getNodeParameter('path', i), 'Path', i, {
+		exact: true,
+	});
 	const newName = assertFileName(context, context.getNodeParameter('newName', i), 'New Name', i);
 	const options = context.getNodeParameter('options', i, {}) as IDataObject;
 	const parent = path.split('/').slice(0, -1).join('/');
@@ -365,7 +375,9 @@ async function fileCreateFolder(context: IExecuteFunctions, i: number): Promise<
 
 async function fileDelete(context: IExecuteFunctions, i: number): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
-	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i);
+	const path = normalizePath(context, context.getNodeParameter('filePath', i), 'File Path', i, {
+		exact: true,
+	});
 	// One file only. The route for a whole folder is not used by this node.
 	await fileFeedApiRequest.call(context, 'DELETE', '/documents/object', {
 		qs: { connectionId, path },
@@ -468,17 +480,46 @@ async function runAcknowledge(context: IExecuteFunctions, i: number): Promise<Op
 // Share link
 // ---------------------------------------------------------------------------
 
+/**
+ * A download link for the root folder hands out every file of the connection.
+ * A path that is an expression is empty when the earlier node found nothing,
+ * so an empty path must never mean "everything": the whole connection is a
+ * link type of its own, and only that type leads to the root.
+ */
+function linkPath(context: IExecuteFunctions, linkType: string, i: number): string {
+	if (linkType === 'SHARE_ALL') return '';
+	if (linkType === 'UPLOAD') {
+		// An upload link shows no file and replaces none, so the root is a valid folder for it.
+		return normalizePath(
+			context,
+			context.getNodeParameter('uploadFolderPath', i, '/'),
+			'Folder Path',
+			i,
+			{ allowRoot: true },
+		);
+	}
+	if (linkType !== 'SHARE') {
+		throw new NodeOperationError(context.getNode(), "'Link Type' is not a known link type", {
+			itemIndex: i,
+			description: "Use 'SHARE', 'SHARE_ALL' or 'UPLOAD'.",
+		});
+	}
+	return normalizePath(context, context.getNodeParameter('path', i, ''), 'Path', i, {
+		exact: true,
+		whenEmpty: {
+			message: "'Path' is empty, so the link would open every file of the connection",
+			description:
+				"Write the path of one file or folder, for example \"reports/2026-12.csv\". When a part of the path comes from an expression, check that it has a value. To share everything, set 'Link Type' to 'Download Link for the Whole Connection'.",
+		},
+	});
+}
+
 async function linkCreate(context: IExecuteFunctions, i: number): Promise<OperationResult> {
 	const connectionId = connectionIdOf(context, i);
 	const additional = context.getNodeParameter('additionalFields', i, {}) as IDataObject;
-	const type = context.getNodeParameter('linkType', i, 'SHARE') as string;
-	const body: IDataObject = {
-		connectionId,
-		type,
-		path: normalizePath(context, context.getNodeParameter('path', i, '/'), 'Path', i, {
-			allowRoot: true,
-		}),
-	};
+	const linkType = context.getNodeParameter('linkType', i, 'SHARE') as string;
+	const type = linkType === 'UPLOAD' ? 'UPLOAD' : 'SHARE';
+	const body: IDataObject = { connectionId, type, path: linkPath(context, linkType, i) };
 	if (additional.name) body.name = String(additional.name);
 	if (additional.password) body.password = additional.password;
 	if (additional.neverExpires === true) {

@@ -54,14 +54,19 @@ export const shareLinkDescription: INodeProperties[] = [
 		displayOptions: { show: { resource, operation: ['create'] } },
 		options: [
 			{
-				name: 'Download Link',
+				name: 'Download Link for a File or Folder',
 				value: 'SHARE',
-				description: 'The visitor downloads a file, or the files of a folder',
+				description: 'The visitor downloads one file, or the files of one folder',
+			},
+			{
+				name: 'Download Link for the Whole Connection',
+				value: 'SHARE_ALL',
+				description: 'The visitor can download every file of the connection',
 			},
 			{
 				name: 'Upload Link',
 				value: 'UPLOAD',
-				description: 'The visitor uploads files into a folder',
+				description: 'The visitor uploads files into a folder and sees no file',
 			},
 		],
 	},
@@ -70,11 +75,21 @@ export const shareLinkDescription: INodeProperties[] = [
 		name: 'path',
 		type: 'string',
 		required: true,
-		default: '/',
+		default: '',
 		placeholder: 'e.g. reports/2026-12.csv',
 		description:
-			'For a download link, a file or a folder that exists. For an upload link, the folder that receives the files. "/" is the root folder.',
-		displayOptions: { show: { resource, operation: ['create'] } },
+			'The file or folder to share. It must exist. An empty path is refused: to share everything, choose the link type for the whole connection.',
+		displayOptions: { show: { resource, operation: ['create'], linkType: ['SHARE'] } },
+	},
+	{
+		displayName: 'Folder Path',
+		name: 'uploadFolderPath',
+		type: 'string',
+		required: true,
+		default: '/',
+		placeholder: 'e.g. inbox',
+		description: 'The folder that receives the files. "/" is the root folder.',
+		displayOptions: { show: { resource, operation: ['create'], linkType: ['UPLOAD'] } },
 	},
 	{
 		displayName: 'Additional Fields',

@@ -15,6 +15,13 @@ export const CREDENTIAL_NAME = 'fileFeedApi';
 const USER_AGENT = 'n8n-nodes-filefeed';
 const API_TIMEOUT_MS = 60_000;
 
+/**
+ * How long a clean-up waits before its second attempt. The API counts
+ * requests per second, so a shorter wait meets the same full second. An
+ * object, so that a test can shorten the wait.
+ */
+export const apiSettings = { cleanupRetryDelayMs: 1500 };
+
 export type FileFeedContext =
 	| IExecuteFunctions
 	| IHookFunctions
