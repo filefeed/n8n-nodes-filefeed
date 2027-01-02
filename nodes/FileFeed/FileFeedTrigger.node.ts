@@ -249,6 +249,9 @@ export class FileFeedTrigger implements INodeType {
 					answer.body.url === this.getNodeWebhookUrl('default') &&
 					answer.body.isActive !== false &&
 					registration.event === this.getNodeParameter('event') &&
+					// A webhook of an older version of this node gets other run events.
+					(registration.event !== 'pipelineRunFinished' ||
+						answer.body.eventType === FILEFEED_EVENTS.pipelineRunFinished) &&
 					(registration.connectionId ?? '') === watchedConnection(this);
 				// A subscription can be removed in the dashboard while the webhook
 				// stays. Without it no file event is sent, so it is looked for too.

@@ -294,6 +294,18 @@ test('Trigger: the subscription of another webhook does not count as this one', 
 	assert.equal(await lifecycle.checkExists.call(mine), false);
 });
 
+test('Trigger: a run webhook that gets another event type is replaced', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const context = hook(baseUrl, runEvent());
+	await lifecycle.create.call(context);
+	// What the first build of this node made.
+	[...api.state.webhooks.values()][0].eventType = 'PIPELINE_RUN_EVENT';
+	assert.equal(await lifecycle.checkExists.call(context), false);
+	assert.equal(api.state.webhooks.size, 0);
+	assert.equal(await lifecycle.create.call(context), true);
+	assert.equal(await lifecycle.checkExists.call(context), true);
+});
+
 test('Trigger: checkExists for "Pipeline Run Finished" asks for no subscription list', async (t) => {
 	const { api, baseUrl } = await standIn(t);
 	api.state.features.storageEvents = false;

@@ -109,6 +109,7 @@ const mutations = [
 	["M94 trigger: a broken connection gets no second clean-up attempt", D + 'FileFeedTrigger.node.js', "return status === 429 || !(status >= 400 && status < 500);", "return status === 429 || status >= 500;"],
 	["M95 trigger: a fault of the server gets no second clean-up attempt", D + 'FileFeedTrigger.node.js', "return status === 429 || !(status >= 400 && status < 500);", "return status === 429 || !(status >= 400);"],
 	["M96 trigger: the package ships another wait", D + 'shared/transport.js', "cleanupRetryDelayMs: 1500", "cleanupRetryDelayMs: 15"],
+	["M98 trigger: a webhook with the run events of an older build is kept", D + 'FileFeedTrigger.node.js', "answer.body.eventType === FILEFEED_EVENTS.pipelineRunFinished", "true"],
 	["M97 trigger: a feature that is off reads as a connection that is gone", D + 'shared/transport.js', "body.code === 'FEATURE_OFF' || ", ""],
 ];
 
