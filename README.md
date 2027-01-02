@@ -171,7 +171,7 @@ What you should know:
 
 Output of File Uploaded: `event`, `deliveryId`, `sentAt`, `id`, `connectionId`, `connectionName`, `path`, `filename`, `size`, `etag`, `lastModified`, `detectedAt`.
 
-Output of Pipeline Run Finished: `event`, `deliveryId`, `sentAt`, `id` (the pipeline run ID), `status`, `filename`, `path`, `size`, `errorMessage`, `clientId` (the connection ID), `pipelineId`, and the other fields of the run.
+Output of Pipeline Run Finished: `event`, `deliveryId`, `sentAt`, `id` (the pipeline run ID), `status`, `filename`, `size`, `mimetype`, `recordCount`, `errorMessage`, `pipelineId`, `pipelineName`, `pipelineDirection`, `connectionId`, `connectionName`, `schemaId`, `createdAt`, `updatedAt`, `processedAt`.
 
 ## Example workflows
 
@@ -249,9 +249,9 @@ Tested against a stand-in API (`npm test`, 146 tests):
 - The rules for addresses: the key goes to the Base URL only, over https or to the local machine, and no redirect is followed. Storage addresses must be https.
 - The rules for paths: an empty path, `/`, `//`, a path with an empty part and a part with a space around it, for every operation with a path and for the three link types, also with no link type given.
 - The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter, a start that is refused, and the clean-up after an answer with no secret: one that works, one that is refused once, and one that is refused for good.
-- A fault-injection pass (`npm run test:mutation`): 96 deliberate faults in the built code, each one caught by at least one test.
+- A fault-injection pass (`npm run test:mutation`): 98 deliberate faults in the built code, each one caught by at least one test.
 
-Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help.
+Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help. The trigger has changed since too: it now registers with one call to `POST /webhooks/subscriptions`. That call was tested only against the stand-in, not from a real n8n.
 
 - n8n loads both nodes and the credential type.
 - The credential test of n8n accepts a valid key and refuses a wrong one. It sends nothing to a Base URL on plain http, also not to `0.0.0.0` or to a name that only starts like the local machine, and nothing to a Base URL with a user name in it. It does not follow a redirect. A Base URL with spaces around it works.
