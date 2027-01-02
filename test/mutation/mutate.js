@@ -40,7 +40,7 @@ const mutations = [
 	['M25 errors: PLAN_LIMIT_REACHED is not recognised', D + 'shared/transport.js', "if (body.code === 'PLAN_LIMIT_REACHED') {", "if (body.code === 'NEVER') {"],
 	['M26 errors: DESTINATION_EXISTS is not recognised', D + 'shared/transport.js', "if (body.code === 'DESTINATION_EXISTS') {", "if (body.code === 'NEVER') {"],
 	['M27 errors: 401 has no message of its own', D + 'shared/transport.js', "if (status === 401) {", "if (status === 999) {"],
-	['M28 errors: a feature that is off reads as "not found"', D + 'shared/transport.js', "if (/^Cannot [A-Z]+ \\//.test(apiMessage)) {", "if (false) {"],
+	['M28 errors: a feature that is off reads as "not found"', D + 'shared/transport.js', "if (body.code === 'FEATURE_OFF' || /^Cannot [A-Z]+ \\//.test(apiMessage)) {", "if (body.code === 'FEATURE_OFF') {"],
 	['M29 files: listing goes on after the limit is reached', D + 'shared/operations.js', "} while (token && (wanted === undefined || entries.length < wanted));", "} while (token);"],
 	['M30 files: listing stops after the first page', D + 'shared/operations.js', "} while (token && (wanted === undefined || entries.length < wanted));", "} while (false);"],
 	['M31 runs: only the first page is read', D + 'shared/operations.js', "} while (page <= totalPages && (wanted === undefined || runs.length < wanted));", "} while (false);"],
