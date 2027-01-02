@@ -154,7 +154,7 @@ The **FileFeed Trigger** node starts a workflow when FileFeed reports an event.
 How it works:
 
 - When you activate the workflow, the node creates a webhook in your FileFeed workspace that points at this workflow. For File Uploaded the webhook has a notification for the chosen connections.
-- When you deactivate the workflow, the node removes what it created.
+- When you deactivate the workflow, the node removes what it created. FileFeed keeps a webhook that somebody has put into a pipeline; the node then switches it off.
 - FileFeed signs every request with the secret of that webhook. The node checks the signature in the header `X-FileFeed-Signature` and answers 401 to a request that fails the check. Such a request does not start the workflow.
 - The secret is stored with the workflow in n8n. Anyone who holds the API key of the workspace can read it from FileFeed, so keep the key safe.
 - FileFeed must be able to reach the webhook address of your n8n on the public internet. FileFeed refuses `localhost` and private addresses, and the node then says "FileFeed cannot call the webhook address of this n8n instance". Use an `https` address, so that the events are encrypted on the way.
@@ -241,7 +241,7 @@ With **Continue On Fail**, a failed item comes out with the fields `error` and `
 
 This is what was checked for version 0.1.0.
 
-Tested against a stand-in API (`npm test`, 146 tests):
+Tested against a stand-in API (`npm test`, 148 tests):
 
 - Every operation of every resource, with paging and limits.
 - Every error message in the table above.
@@ -249,7 +249,7 @@ Tested against a stand-in API (`npm test`, 146 tests):
 - The rules for addresses: the key goes to the Base URL only, over https or to the local machine, and no redirect is followed. Storage addresses must be https.
 - The rules for paths: an empty path, `/`, `//`, a path with an empty part and a part with a space around it, for every operation with a path and for the three link types, also with no link type given.
 - The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter, a start that is refused, and the clean-up after an answer with no secret: one that works, one that is refused once, and one that is refused for good.
-- A fault-injection pass (`npm run test:mutation`): 98 deliberate faults in the built code, each one caught by at least one test.
+- A fault-injection pass (`npm run test:mutation`): 100 deliberate faults in the built code, each one caught by at least one test.
 
 Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help. The trigger has changed since too: it now registers with one call to `POST /webhooks/subscriptions`. That call was tested only against the stand-in, not from a real n8n.
 

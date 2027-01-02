@@ -398,6 +398,36 @@ test('Trigger: deactivation is fine when FileFeed has nothing left, and loud whe
 	assert.ok(failing.staticData.webhookId);
 });
 
+test('Trigger: deactivation switches a webhook off that FileFeed keeps for a pipeline', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const USED = { statusCode: 409, message: 'Cannot delete webhook with ID x because it is used by 1 pipeline(s).' };
+	const context = hook(baseUrl, fileEvent());
+	await lifecycle.create.call(context);
+	const { webhookId } = context.staticData;
+	api.failNext('DELETE', /^\/webhooks\//, 409, USED);
+	assert.equal(await lifecycle.delete.call(context), true);
+	const [patch] = api.calls('PATCH', /./);
+	assert.equal(patch.path, `/webhooks/${webhookId}`);
+	assert.deepEqual(patch.body, { isActive: false });
+	assert.equal(api.state.webhooks.get(webhookId).isActive, false);
+	assert.deepEqual(context.staticData, {});
+
+	const refused = hook(baseUrl, fileEvent());
+	await lifecycle.create.call(refused);
+	api.failNext('DELETE', /^\/webhooks\//, 409, USED);
+	api.failNext('PATCH', /^\/webhooks\//, 500, { statusCode: 500, message: 'Internal server error' });
+	const error = await lifecycle.delete.call(refused).catch((problem) => problem);
+	assert.ok(error instanceof NodeApiError);
+	assert.ok(refused.staticData.webhookId);
+});
+
+test('Trigger: a long workflow name is not cut inside an emoji', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	await lifecycle.create.call(hook(baseUrl, fileEvent(), {}, { workflowName: `${'x'.repeat(69)}\u{1F4C1} files` }));
+	const [{ body }] = api.calls('POST', SUBSCRIBE);
+	assert.match(body.name, /^n8n: x{69}\u{1F4C1} \([0-9a-f]{6}\)$/u);
+});
+
 // ---------------------------------------------------------------- incoming requests
 
 const SECRET = crypto.randomBytes(32).toString('hex');

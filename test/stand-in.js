@@ -598,6 +598,12 @@ function createStandIn(options = {}) {
 			if (!webhook) throw problem(404, `Webhook with ID ${params[0]} not found`);
 			return publicWebhook(webhook);
 		}],
+		['PATCH', /^\/webhooks\/([^/]+)$/, ({ params, body }) => {
+			const webhook = state.webhooks.get(params[0]);
+			if (!webhook) throw problem(404, `Webhook with ID ${params[0]} not found`);
+			Object.assign(webhook, body);
+			return publicWebhook(webhook);
+		}],
 		['DELETE', /^\/webhooks\/([^/]+)$/, ({ params }) => {
 			if (!state.webhooks.has(params[0])) throw problem(404, `Webhook with ID ${params[0]} not found`);
 			state.webhooks.delete(params[0]);

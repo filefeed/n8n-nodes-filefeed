@@ -69,7 +69,12 @@ async function unregister(context: IHookFunctions, registration: Registration): 
 	if (registration.webhookId) {
 		// FileFeed removes the subscription of the webhook with it.
 		const path = `/webhooks/${encodeSegment(registration.webhookId)}`;
-		const answer = await fileFeedApiCall.call(context, 'DELETE', path);
+		let answer = await fileFeedApiCall.call(context, 'DELETE', path);
+		if (answer.status === 409) {
+			// FileFeed keeps a webhook that somebody has put into a pipeline, so it is
+			// switched off. Its address belongs to this node, so nobody else loses a call.
+			answer = await fileFeedApiCall.call(context, 'PATCH', path, { body: { isActive: false } });
+		}
 		const gone = answer.status === 404 || (answer.status >= 200 && answer.status < 300);
 		if (!gone) throw apiError(context, answer, { subject: 'webhook' });
 	}
@@ -97,7 +102,8 @@ function assertSecret(context: IHookFunctions, created: Registration): void {
 
 function webhookName(context: IHookFunctions): string {
 	const workflow = context.getWorkflow();
-	const label = String(workflow.name || workflow.id || 'workflow').slice(0, 70);
+	// Cut between characters: FileFeed refuses a text that ends in half an emoji.
+	const label = Array.from(String(workflow.name || workflow.id || 'workflow')).slice(0, 70).join('');
 	// Webhook names are unique in a workspace. A test listener and the active
 	// workflow register at the same time, so each gets its own suffix.
 	return `n8n: ${label} (${randomBytes(3).toString('hex')})`;
