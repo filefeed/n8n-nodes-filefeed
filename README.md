@@ -153,8 +153,8 @@ The **FileFeed Trigger** node starts a workflow when FileFeed reports an event.
 
 How it works:
 
-- When you activate the workflow, the node creates a webhook in your FileFeed workspace that points at this workflow. For File Uploaded it also creates the notification for the chosen connections.
-- When you deactivate the workflow, the node removes what it created.
+- When you activate the workflow, the node creates a webhook in your FileFeed workspace that points at this workflow. For File Uploaded the webhook has a notification for the chosen connections.
+- When you deactivate the workflow, the node removes what it created. FileFeed keeps a webhook that somebody has put into a pipeline; the node then switches it off.
 - FileFeed signs every request with the secret of that webhook. The node checks the signature in the header `X-FileFeed-Signature` and answers 401 to a request that fails the check. Such a request does not start the workflow.
 - The secret is stored with the workflow in n8n. Anyone who holds the API key of the workspace can read it from FileFeed, so keep the key safe.
 - FileFeed must be able to reach the webhook address of your n8n on the public internet. FileFeed refuses `localhost` and private addresses, and the node then says "FileFeed cannot call the webhook address of this n8n instance". Use an `https` address, so that the events are encrypted on the way.
@@ -171,7 +171,7 @@ What you should know:
 
 Output of File Uploaded: `event`, `deliveryId`, `sentAt`, `id`, `connectionId`, `connectionName`, `path`, `filename`, `size`, `etag`, `lastModified`, `detectedAt`.
 
-Output of Pipeline Run Finished: `event`, `deliveryId`, `sentAt`, `id` (the pipeline run ID), `status`, `filename`, `path`, `size`, `errorMessage`, `clientId` (the connection ID), `pipelineId`, and the other fields of the run.
+Output of Pipeline Run Finished: `event`, `deliveryId`, `sentAt`, `id` (the pipeline run ID), `status`, `filename`, `size`, `mimetype`, `recordCount`, `errorMessage`, `pipelineId`, `pipelineName`, `pipelineDirection`, `connectionId`, `connectionName`, `schemaId`, `createdAt`, `updatedAt`, `processedAt`.
 
 ## Example workflows
 
@@ -224,7 +224,8 @@ With **Continue On Fail**, a failed item comes out with the fields `error` and `
 - Pipeline Run > Get Rows reads the rows page by page, and FileFeed reads the whole file of the run for each page. Return All on a run with very many rows is slow.
 - Share Link > Create: an **Expires At** value with a time and no time zone is read in the time zone of the Node process that runs n8n. A value that is only a date is read as midnight UTC. Give the value with a time zone, for example `2027-03-01T12:00:00Z`, when the hour matters.
 - The trigger does not refuse a second copy of a request that was signed by FileFeed. If a repeated event would do harm in your workflow, keep the `deliveryId` values you have seen and drop a repeated one.
-- When an activation fails half way, the node removes the webhook it made. After "too many requests", a fault of the server or a broken connection it tries a second time. When that fails too, or FileFeed refuses the first attempt for another reason, a webhook can stay in the workspace. It starts no workflow, because n8n stored nothing for it. For File Uploaded its name starts with "n8n:". For Pipeline Run Finished its name starts with "Zapier Pipeline Run Events": FileFeed gives it that name and the node renames it only in its last call. Remove it in the FileFeed dashboard. Until then a webhook left for Pipeline Run Finished keeps sending run events to the address of n8n. n8n starts nothing for them: it answers 404 while the workflow is not active, and 401 when it is, because they are signed with another secret.
+- An activation is one call, and FileFeed makes everything or nothing. Only when FileFeed answers without the signing secret does the node remove the webhook again. After "too many requests", a fault of the server or a broken connection it tries that a second time. When it fails too, a webhook whose name starts with "n8n:" stays in the workspace. It starts no workflow, because n8n stored nothing for it. Remove it in the FileFeed dashboard.
+- When the answer of FileFeed is lost on the way, such a webhook can stay too.
 - A file or folder whose name starts or ends with a space cannot be named in a path of this node. The node refuses such a path, so that it never acts on a neighbour whose name has no space.
 - A 409 for a folder that belongs to a pipeline cannot be overridden from this node. Make that change in the FileFeed dashboard.
 
@@ -240,17 +241,17 @@ With **Continue On Fail**, a failed item comes out with the fields `error` and `
 
 This is what was checked for version 0.1.0.
 
-Tested against a stand-in API (`npm test`, 146 tests):
+Tested against a stand-in API (`npm test`, 148 tests):
 
 - Every operation of every resource, with paging and limits.
 - Every error message in the table above.
 - Upload in one request and in parts, from memory and as a stream, with retries, an empty file, and the clean-up after a failure.
 - The rules for addresses: the key goes to the Base URL only, over https or to the local machine, and no redirect is followed. Storage addresses must be https.
 - The rules for paths: an empty path, `/`, `//`, a path with an empty part and a part with a space around it, for every operation with a path and for the three link types, also with no link type given.
-- The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter, and a start that meets "too many requests" half way, with a clean-up that works, one that is refused once, and one that is refused for good.
-- A fault-injection pass (`npm run test:mutation`): 96 deliberate faults in the built code, each one caught by at least one test.
+- The trigger: register, check, unregister, the signature check, a wrong signature, a wrong event, the status filter, a start that is refused, and the clean-up after an answer with no secret: one that works, one that is refused once, and one that is refused for good.
+- A fault-injection pass (`npm run test:mutation`): 100 deliberate faults in the built code, each one caught by at least one test.
 
-Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help.
+Tested in a real n8n (3.7.9 in Docker) against the same stand-in. This was done with the build before the last review. That review changed three things after it: a part of a path with a space around it is refused, `//` inside a folder path is refused, and the second clean-up attempt of the trigger is made only when a wait can help. The trigger has changed since too: it now registers with one call to `POST /webhooks/subscriptions`. That call was tested only against the stand-in, not from a real n8n.
 
 - n8n loads both nodes and the credential type.
 - The credential test of n8n accepts a valid key and refuses a wrong one. It sends nothing to a Base URL on plain http, also not to `0.0.0.0` or to a name that only starts like the local machine, and nothing to a Base URL with a user name in it. It does not follow a redirect. A Base URL with spaces around it works.
@@ -265,7 +266,6 @@ Tested against the live FileFeed API with a demo workspace. This was done with a
 - File: Create Folder, Upload (one request, and a 17 MiB file in three parts), Download with a byte comparison, Get Many, Get Download Link, Rename, Move, and the refusal of a taken name with Overwrite off.
 - Pipeline Run: Get Many with a status filter, Get, Get Rows, and the error of Acknowledge for an unknown run.
 - Share Link: Create (download link), Get, Get Many.
-- Trigger: registration of File Uploaded for one connection, and the check that the registration exists.
 
 Not tested against the live API, only against the stand-in:
 
@@ -273,7 +273,7 @@ Not tested against the live API, only against the stand-in:
 - Pipeline Run > Acknowledge on a real run.
 - Share Link > Create for an upload link, with a password, and "never expires".
 - Connection > Create with SSH public keys.
-- The trigger for Pipeline Run Finished.
+- The trigger: its registration for both events uses the route `POST /webhooks/subscriptions`, which is newer than these tests.
 - What FileFeed sends when a file is replaced under the same name. The sentence above about it was read in the FileFeed code.
 - A real event from FileFeed that reaches the trigger. This needs an n8n with a public address. The signature check was tested with requests signed the way the FileFeed code signs them.
 - The answers for a plan limit, for a feature that is off, for a folder of a pipeline and for a webhook address that FileFeed refuses. The stand-in answers with the texts of the FileFeed code.

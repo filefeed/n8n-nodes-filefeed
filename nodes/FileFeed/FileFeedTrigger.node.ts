@@ -25,11 +25,16 @@ import {
 
 const FINISHED_STATUSES = ['completed', 'delivered', 'failed'];
 
+/** What FileFeed calls the two events of this node. */
+const FILEFEED_EVENTS: Record<string, string> = {
+	fileUploaded: 'FILE_UPLOADED',
+	pipelineRunFinished: 'PIPELINE_RUN_FINISHED',
+};
+
 interface Registration extends IDataObject {
 	event?: string;
 	connectionId?: string;
 	webhookId?: string;
-	subscriptionId?: string;
 	secret?: string;
 }
 
@@ -56,21 +61,22 @@ function forget(registration: Registration): void {
 	delete registration.event;
 	delete registration.connectionId;
 	delete registration.webhookId;
-	delete registration.subscriptionId;
 	delete registration.secret;
 }
 
 /** Remove in FileFeed what this node created. Something that is gone already is fine. */
 async function unregister(context: IHookFunctions, registration: Registration): Promise<void> {
-	const targets: Array<[string | undefined, string, string]> = [
-		[registration.subscriptionId, '/storage-events/subscriptions/', 'subscription'],
-		[registration.webhookId, '/webhooks/', 'webhook'],
-	];
-	for (const [id, route, subject] of targets) {
-		if (!id) continue;
-		const answer = await fileFeedApiCall.call(context, 'DELETE', `${route}${encodeSegment(id)}`);
+	if (registration.webhookId) {
+		// FileFeed removes the subscription of the webhook with it.
+		const path = `/webhooks/${encodeSegment(registration.webhookId)}`;
+		let answer = await fileFeedApiCall.call(context, 'DELETE', path);
+		if (answer.status === 409) {
+			// FileFeed keeps a webhook that somebody has put into a pipeline, so it is
+			// switched off. Its address belongs to this node, so nobody else loses a call.
+			answer = await fileFeedApiCall.call(context, 'PATCH', path, { body: { isActive: false } });
+		}
 		const gone = answer.status === 404 || (answer.status >= 200 && answer.status < 300);
-		if (!gone) throw apiError(context, answer, { subject });
+		if (!gone) throw apiError(context, answer, { subject: 'webhook' });
 	}
 	forget(registration);
 }
@@ -96,7 +102,8 @@ function assertSecret(context: IHookFunctions, created: Registration): void {
 
 function webhookName(context: IHookFunctions): string {
 	const workflow = context.getWorkflow();
-	const label = String(workflow.name || workflow.id || 'workflow').slice(0, 70);
+	// Cut between characters: FileFeed refuses a text that ends in half an emoji.
+	const label = Array.from(String(workflow.name || workflow.id || 'workflow')).slice(0, 70).join('');
 	// Webhook names are unique in a workspace. A test listener and the active
 	// workflow register at the same time, so each gets its own suffix.
 	return `n8n: ${label} (${randomBytes(3).toString('hex')})`;
@@ -248,6 +255,9 @@ export class FileFeedTrigger implements INodeType {
 					answer.body.url === this.getNodeWebhookUrl('default') &&
 					answer.body.isActive !== false &&
 					registration.event === this.getNodeParameter('event') &&
+					// A webhook of an older version of this node gets other run events.
+					(registration.event !== 'pipelineRunFinished' ||
+						answer.body.eventType === FILEFEED_EVENTS.pipelineRunFinished) &&
 					(registration.connectionId ?? '') === watchedConnection(this);
 				// A subscription can be removed in the dashboard while the webhook
 				// stays. Without it no file event is sent, so it is looked for too.
@@ -257,7 +267,7 @@ export class FileFeedTrigger implements INodeType {
 					const subscribed =
 						registration.event !== 'fileUploaded' ||
 						(await fileFeedApiList.call(this, '/storage-events/subscriptions')).some(
-							(subscription) => subscription.id === registration.subscriptionId,
+							(subscription) => subscription.webhookId === registration.webhookId,
 						);
 					if (subscribed) return true;
 				}
@@ -270,55 +280,25 @@ export class FileFeedTrigger implements INodeType {
 			async create(this: IHookFunctions): Promise<boolean> {
 				const registration = this.getWorkflowStaticData('node') as Registration;
 				const event = this.getNodeParameter('event') as string;
-				const url = this.getNodeWebhookUrl('default');
-				const name = webhookName(this);
-				const description =
-					'Made by the FileFeed Trigger node of n8n. It is removed when the workflow is switched off.';
-				const created: Registration = { event };
+				const connectionId = watchedConnection(this);
+				const created: Registration = { event, connectionId };
 
 				try {
-					if (event === 'fileUploaded') {
-						const connectionId = watchedConnection(this);
-						const webhook = await fileFeedApiRequest.call(this, 'POST', '/webhooks', {
-							body: { name, description, url },
-							subject: 'webhook',
-						});
-						created.webhookId = String(webhook.id);
-						created.secret = String(webhook.secret ?? '');
-						assertSecret(this, created);
-						const subscription = await fileFeedApiRequest.call(
-							this,
-							'POST',
-							'/storage-events/subscriptions',
-							{
-								body: { webhookId: created.webhookId, ...(connectionId ? { connectionId } : {}) },
-								subject: 'connection',
-							},
-						);
-						created.subscriptionId = String(subscription.id);
-						created.connectionId = connectionId;
-					} else {
-						// The only route that sends every pipeline run of a workspace to one
-						// address carries the name of another product. It answers without
-						// the secret, so the secret is read in a second call.
-						const webhook = await fileFeedApiRequest.call(
-							this,
-							'POST',
-							'/webhooks/zapier/pipeline-run-events/subscribe',
-							{ body: { targetUrl: url }, subject: 'webhook' },
-						);
-						created.webhookId = String(webhook.id);
-						const path = `/webhooks/${encodeSegment(created.webhookId)}`;
-						const secret = await fileFeedApiRequest.call(this, 'GET', `${path}/secret`, {
-							subject: 'webhook',
-						});
-						created.secret = String(secret.secret ?? '');
-						assertSecret(this, created);
-						await fileFeedApiRequest.call(this, 'PATCH', path, {
-							body: { name, description, headers: {} },
-							subject: 'webhook',
-						});
-					}
+					// One call makes the webhook and its subscription, or nothing.
+					const webhook = await fileFeedApiRequest.call(this, 'POST', '/webhooks/subscriptions', {
+						body: {
+							targetUrl: this.getNodeWebhookUrl('default'),
+							events: [FILEFEED_EVENTS[event]],
+							name: webhookName(this),
+							description:
+								'Made by the FileFeed Trigger node of n8n. It is removed when the workflow is switched off.',
+							...(connectionId ? { connectionId } : {}),
+						},
+						subject: 'connection',
+					});
+					created.webhookId = String(webhook.id);
+					created.secret = String(webhook.secret ?? '');
+					assertSecret(this, created);
 				} catch (error) {
 					// Leave nothing half made in FileFeed. What stopped the start, a
 					// rate limit for one, can stop the clean-up too, so it is tried
@@ -377,10 +357,9 @@ export class FileFeedTrigger implements INodeType {
 		const data = (body.data ?? {}) as IDataObject;
 		const ignored: IWebhookResponseData = { webhookResponse: { received: true, started: false } };
 
-		if (this.getNodeParameter('event') === 'fileUploaded') {
-			if (event !== 'FILE_UPLOADED') return ignored;
-		} else {
-			if (event !== 'PIPELINE_RUN_EVENT') return ignored;
+		const wanted = this.getNodeParameter('event') as string;
+		if (event !== FILEFEED_EVENTS[wanted]) return ignored;
+		if (wanted === 'pipelineRunFinished') {
 			const statuses = this.getNodeParameter('statuses', FINISHED_STATUSES) as string[];
 			if (!statuses.includes(String(data.status ?? ''))) return ignored;
 		}

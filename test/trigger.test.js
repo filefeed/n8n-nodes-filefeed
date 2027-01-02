@@ -8,6 +8,7 @@ const { standIn, harness, API_KEY, FileFeedTrigger, apiSettings, shipped } = req
 const { signedDelivery } = require('./stand-in.js');
 
 const WEBHOOK_URL = 'https://n8n.example.com/webhook/abc/webhook';
+const SUBSCRIBE = /^\/webhooks\/subscriptions$/;
 const lifecycle = new FileFeedTrigger().webhookMethods.default;
 
 function hook(baseUrl, parameters, staticData = {}, extra = {}) {
@@ -22,27 +23,28 @@ const runEvent = (statuses = ['completed', 'delivered', 'failed']) => ({ event: 
 
 // ---------------------------------------------------------------- register
 
-test('Trigger: activation for "File Uploaded" creates a webhook and a subscription for all connections', async (t) => {
+test('Trigger: activation for "File Uploaded" subscribes to all connections in one call', async (t) => {
 	const { api, baseUrl } = await standIn(t);
 	const context = hook(baseUrl, fileEvent(), {}, { workflowName: 'New files to Slack' });
 
 	assert.equal(await lifecycle.checkExists.call(context), false);
 	assert.equal(await lifecycle.create.call(context), true);
 
-	const [webhookCall] = api.calls('POST', /^\/webhooks$/);
-	assert.equal(webhookCall.body.url, WEBHOOK_URL);
-	assert.match(webhookCall.body.name, /^n8n: New files to Slack \([0-9a-f]{6}\)$/);
-	assert.deepEqual(Object.keys(webhookCall.body).sort(), ['description', 'name', 'url']);
+	assert.equal(api.calls('POST', /./).length, 1);
+	const [{ body }] = api.calls('POST', SUBSCRIBE);
+	assert.match(body.name, /^n8n: New files to Slack \([0-9a-f]{6}\)$/);
+	assert.match(body.description, /FileFeed Trigger node of n8n/);
+	assert.deepEqual({ ...body, name: '', description: '' }, {
+		targetUrl: WEBHOOK_URL,
+		events: ['FILE_UPLOADED'],
+		name: '',
+		description: '',
+	});
 	const webhook = [...api.state.webhooks.values()][0];
-	const [subscriptionCall] = api.calls('POST', /subscriptions$/);
-	assert.deepEqual(subscriptionCall.body, { webhookId: webhook.id });
-	const subscription = [...api.state.subscriptions.values()][0];
-
 	assert.deepEqual(context.staticData, {
 		event: 'fileUploaded',
 		webhookId: webhook.id,
 		secret: webhook.secret,
-		subscriptionId: subscription.id,
 		connectionId: '',
 	});
 	assert.equal(await lifecycle.checkExists.call(context), true);
@@ -53,10 +55,7 @@ test('Trigger: activation for one connection subscribes to that connection only'
 	const connection = api.addConnection('Acme');
 	const context = hook(baseUrl, fileEvent(connection.id));
 	await lifecycle.create.call(context);
-	assert.deepEqual(api.calls('POST', /subscriptions$/)[0].body, {
-		webhookId: context.staticData.webhookId,
-		connectionId: connection.id,
-	});
+	assert.equal(api.calls('POST', SUBSCRIBE)[0].body.connectionId, connection.id);
 	assert.equal(context.staticData.connectionId, connection.id);
 });
 
@@ -68,14 +67,14 @@ test('Trigger: two registrations of one workflow get different webhook names', a
 	assert.equal(new Set(names).size, 2);
 });
 
-test('Trigger: when the subscription cannot be made, the new webhook is removed again', async (t) => {
+test('Trigger: a connection that is gone stops the activation, and nothing is made', async (t) => {
 	const { api, baseUrl } = await standIn(t);
 	const context = hook(baseUrl, fileEvent('no-such-connection'));
 	const error = await lifecycle.create.call(context).catch((problem) => problem);
 	assert.ok(error instanceof NodeApiError);
 	assert.equal(error.message, 'The connection was not found');
 	assert.equal(api.state.webhooks.size, 0);
-	assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 1);
+	assert.equal(api.calls('DELETE', /./).length, 0);
 	assert.deepEqual(context.staticData, {});
 });
 
@@ -118,21 +117,20 @@ test('Trigger: FileFeed accepts a public address on plain http', async (t) => {
 	assert.equal(api.state.webhooks.size, 1);
 });
 
+// An answer with no secret is the one way to a webhook that the node has to take back.
+const noSecret = (api, times = 1) =>
+	api.failNext('POST', SUBSCRIBE, 201, { id: 'w-no-secret', targetUrl: WEBHOOK_URL }, times);
+
 test('Trigger: a webhook that comes back without a signing secret is removed again', async (t) => {
 	for (const parameters of [fileEvent(), runEvent()]) {
 		const { api, baseUrl } = await standIn(t);
-		if (parameters.event === 'fileUploaded') {
-			api.failNext('POST', /^\/webhooks$/, 201, { id: 'w-no-secret', name: 'x', url: WEBHOOK_URL, isActive: true });
-		} else {
-			api.failNext('GET', /\/secret$/, 200, { secret: '' });
-		}
+		noSecret(api);
 		const context = hook(baseUrl, parameters);
 		const error = await lifecycle.create.call(context).catch((problem) => problem);
 		assert.equal(error.message, 'FileFeed did not return the signing secret of the webhook', parameters.event);
 		// Nothing is stored, so no request can ever pass the signature check by accident.
 		assert.deepEqual(context.staticData, {});
-		assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 1);
-		assert.equal(api.state.webhooks.size, 0);
+		assert.deepEqual(api.calls('DELETE', /./).map((call) => call.path), ['/webhooks/w-no-secret']);
 	}
 });
 
@@ -145,82 +143,55 @@ test('Trigger: a connection ID of "." or ".." is refused before any request', as
 	assert.equal(api.state.requests.length, 0);
 });
 
-test('Trigger: activation for "Pipeline Run Finished" subscribes, reads the secret and names the webhook', async (t) => {
+test('Trigger: activation for "Pipeline Run Finished" subscribes in one call', async (t) => {
 	const { api, baseUrl } = await standIn(t);
 	const context = hook(baseUrl, runEvent(), {}, { workflowName: 'Runs' });
 	assert.equal(await lifecycle.create.call(context), true);
 
-	assert.deepEqual(api.calls('POST', /pipeline-run-events\/subscribe$/)[0].body, { targetUrl: WEBHOOK_URL });
+	assert.equal(api.state.requests.length, 1);
+	const [{ body }] = api.calls('POST', SUBSCRIBE);
+	assert.deepEqual(body.events, ['PIPELINE_RUN_FINISHED']);
+	assert.equal(body.targetUrl, WEBHOOK_URL);
+	assert.ok(!('connectionId' in body));
 	const webhook = [...api.state.webhooks.values()][0];
-	assert.equal(webhook.eventType, 'PIPELINE_RUN_EVENT');
 	assert.match(webhook.name, /^n8n: Runs \(/);
-	// The header that marks the webhook as another product's is taken off.
-	assert.deepEqual(webhook.headers, {});
-	assert.equal(api.calls('GET', /\/secret$/).length, 1);
-	assert.deepEqual(context.staticData, { event: 'pipelineRunFinished', webhookId: webhook.id, secret: webhook.secret });
+	assert.deepEqual(context.staticData, {
+		event: 'pipelineRunFinished',
+		connectionId: '',
+		webhookId: webhook.id,
+		secret: webhook.secret,
+	});
 	assert.equal(api.state.subscriptions.size, 0);
 	assert.equal(await lifecycle.checkExists.call(context), true);
 });
 
-test('Trigger: when the secret cannot be read, the run subscription is removed again', async (t) => {
-	const { api, baseUrl } = await standIn(t);
-	api.failNext('GET', /\/secret$/, 500, { statusCode: 500, message: 'Internal server error' });
-	const context = hook(baseUrl, runEvent());
-	const error = await lifecycle.create.call(context).catch((problem) => problem);
-	assert.equal(error.httpCode, '500');
-	assert.equal(api.state.webhooks.size, 0);
-	assert.deepEqual(context.staticData, {});
-});
-
 const TOO_MANY = { statusCode: 429, message: 'ThrottlerException: Too Many Requests' };
-// The call after which a start is half done: a webhook exists, and the rest is still to come.
-const SECOND_STEPS = [
-	['the subscription', fileEvent(), 'POST', /^\/storage-events\/subscriptions$/],
-	['the read of the secret', runEvent(), 'GET', /\/secret$/],
-	['the new name', runEvent(), 'PATCH', /^\/webhooks\//],
-];
 
-test('Trigger: a start that meets "too many requests" half way removes the webhook again', async (t) => {
-	for (const [step, parameters, method, route] of SECOND_STEPS) {
+test('Trigger: a start that is refused leaves nothing to remove', async (t) => {
+	for (const parameters of [fileEvent(), runEvent()]) {
 		const { api, baseUrl } = await standIn(t);
-		api.failNext(method, route, 429, TOO_MANY);
+		api.failNext('POST', SUBSCRIBE, 429, TOO_MANY);
 		const context = hook(baseUrl, parameters);
 		const error = await lifecycle.create.call(context).catch((problem) => problem);
-		assert.ok(error instanceof NodeApiError, step);
-		assert.equal(error.httpCode, '429', step);
-		assert.equal(error.message, 'FileFeed is receiving too many requests', step);
-		assert.equal(api.state.webhooks.size, 0, step);
-		assert.equal(api.state.subscriptions.size, 0, step);
-		assert.deepEqual(context.staticData, {}, step);
+		assert.ok(error instanceof NodeApiError);
+		assert.equal(error.message, 'FileFeed is receiving too many requests');
+		assert.equal(api.calls('DELETE', /./).length, 0);
+		assert.deepEqual(context.warnings, []);
+		assert.deepEqual(context.staticData, {});
 	}
 });
 
-test('Trigger: a clean-up that meets "too many requests" too is tried once more, and then given up with a warning', async (t) => {
-	for (const [step, parameters, method, route] of SECOND_STEPS) {
-		const { api, baseUrl } = await standIn(t);
-		api.failNext(method, route, 429, TOO_MANY);
-		api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY);
-		const context = hook(baseUrl, parameters);
-		const error = await lifecycle.create.call(context).catch((problem) => problem);
-		// The error of the start is the one to report, not the one of the clean-up.
-		assert.equal(error.message, 'FileFeed is receiving too many requests', step);
-		assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 2, step);
-		assert.equal(api.state.webhooks.size, 0, step);
-		assert.deepEqual(context.warnings, [], step);
-		assert.deepEqual(context.staticData, {}, step);
-	}
-
-	// Two refusals in a row: the webhook stays, and the log says which one.
+test('Trigger: a clean-up that is refused twice is given up with a warning', async (t) => {
 	const { api, baseUrl } = await standIn(t);
-	api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+	noSecret(api);
 	api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY, 2);
 	const context = hook(baseUrl, fileEvent());
 	const error = await lifecycle.create.call(context).catch((problem) => problem);
-	assert.equal(error.httpCode, '429');
+	// The error of the start is the one to report, not the one of the clean-up.
+	assert.match(error.message, /did not return the signing secret/);
 	assert.equal(api.calls('DELETE', /^\/webhooks\//).length, 2);
-	assert.equal(api.state.webhooks.size, 1);
 	assert.equal(context.warnings.length, 1);
-	assert.equal(context.warnings[0].meta.webhookId, [...api.state.webhooks.keys()][0]);
+	assert.equal(context.warnings[0].meta.webhookId, 'w-no-secret');
 	// Nothing is stored, so the leftover webhook starts no workflow.
 	assert.deepEqual(context.staticData, {});
 });
@@ -229,14 +200,13 @@ test('Trigger: the clean-up is tried a second time only when a wait can help', a
 	// 0 stands for a connection that breaks before any answer.
 	for (const [status, attempts] of [[401, 1], [403, 1], [400, 1], [429, 2], [500, 2], [503, 2], [0, 2]]) {
 		const { api, baseUrl } = await standIn(t);
-		api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+		noSecret(api);
 		api.failNext('DELETE', /^\/webhooks\//, status, { statusCode: status, message: 'refused' });
 		const context = hook(baseUrl, fileEvent());
 		const error = await lifecycle.create.call(context).catch((problem) => problem);
-		assert.equal(error.httpCode, '429', String(status));
+		assert.match(error.message, /did not return the signing secret/, String(status));
 		assert.equal(api.calls('DELETE', /^\/webhooks\//).length, attempts, String(status));
-		// A second attempt removes the webhook. Without one it stays, and the log says so.
-		assert.equal(api.state.webhooks.size, attempts === 2 ? 0 : 1, String(status));
+		// The webhook of this answer is not in the stand-in, so the second attempt meets a 404: gone.
 		assert.equal(context.warnings.length, attempts === 2 ? 0 : 1, String(status));
 	}
 });
@@ -249,12 +219,11 @@ test('Trigger: the second clean-up attempt waits first, and the package ships a 
 	t.after(() => {
 		apiSettings.cleanupRetryDelayMs = before;
 	});
-	api.failNext('POST', /^\/storage-events\/subscriptions$/, 429, TOO_MANY);
+	noSecret(api);
 	api.failNext('DELETE', /^\/webhooks\//, 429, TOO_MANY);
 	await lifecycle.create.call(hook(baseUrl, fileEvent())).catch(() => {});
 	const [first, second] = api.calls('DELETE', /^\/webhooks\//);
 	assert.ok(second.at - first.at >= 50, `the second attempt came ${second.at - first.at} ms after the first`);
-	assert.equal(api.state.webhooks.size, 0);
 });
 
 // ---------------------------------------------------------------- checkExists
@@ -319,9 +288,22 @@ test('Trigger: the subscription of another webhook does not count as this one', 
 	const mine = hook(baseUrl, fileEvent());
 	await lifecycle.create.call(mine);
 	await lifecycle.create.call(hook(baseUrl, fileEvent()));
-	api.state.subscriptions.delete(mine.staticData.subscriptionId);
+	const own = [...api.state.subscriptions.values()].find((entry) => entry.webhookId === mine.staticData.webhookId);
+	api.state.subscriptions.delete(own.id);
 	assert.equal(api.state.subscriptions.size, 1);
 	assert.equal(await lifecycle.checkExists.call(mine), false);
+});
+
+test('Trigger: a run webhook that gets another event type is replaced', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const context = hook(baseUrl, runEvent());
+	await lifecycle.create.call(context);
+	// What the first build of this node made.
+	[...api.state.webhooks.values()][0].eventType = 'PIPELINE_RUN_EVENT';
+	assert.equal(await lifecycle.checkExists.call(context), false);
+	assert.equal(api.state.webhooks.size, 0);
+	assert.equal(await lifecycle.create.call(context), true);
+	assert.equal(await lifecycle.checkExists.call(context), true);
 });
 
 test('Trigger: checkExists for "Pipeline Run Finished" asks for no subscription list', async (t) => {
@@ -376,16 +358,16 @@ test('Trigger: deactivation removes the subscription and the webhook it created,
 	await lifecycle.create.call(foreign);
 	const context = hook(baseUrl, fileEvent());
 	await lifecycle.create.call(context);
-	const { webhookId, subscriptionId } = context.staticData;
+	const { webhookId } = context.staticData;
 	api.state.requests.length = 0;
 
 	assert.equal(await lifecycle.delete.call(context), true);
 	assert.deepEqual(
 		api.calls('DELETE', /./).map((call) => call.path),
-		[`/storage-events/subscriptions/${subscriptionId}`, `/webhooks/${webhookId}`],
+		[`/webhooks/${webhookId}`],
 	);
 	assert.deepEqual([...api.state.webhooks.keys()], [foreign.staticData.webhookId]);
-	assert.deepEqual([...api.state.subscriptions.keys()], [foreign.staticData.subscriptionId]);
+	assert.deepEqual([...api.state.subscriptions.values()].map((entry) => entry.webhookId), [foreign.staticData.webhookId]);
 	assert.deepEqual(context.staticData, {});
 });
 
@@ -416,6 +398,36 @@ test('Trigger: deactivation is fine when FileFeed has nothing left, and loud whe
 	assert.ok(failing.staticData.webhookId);
 });
 
+test('Trigger: deactivation switches a webhook off that FileFeed keeps for a pipeline', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	const USED = { statusCode: 409, message: 'Cannot delete webhook with ID x because it is used by 1 pipeline(s).' };
+	const context = hook(baseUrl, fileEvent());
+	await lifecycle.create.call(context);
+	const { webhookId } = context.staticData;
+	api.failNext('DELETE', /^\/webhooks\//, 409, USED);
+	assert.equal(await lifecycle.delete.call(context), true);
+	const [patch] = api.calls('PATCH', /./);
+	assert.equal(patch.path, `/webhooks/${webhookId}`);
+	assert.deepEqual(patch.body, { isActive: false });
+	assert.equal(api.state.webhooks.get(webhookId).isActive, false);
+	assert.deepEqual(context.staticData, {});
+
+	const refused = hook(baseUrl, fileEvent());
+	await lifecycle.create.call(refused);
+	api.failNext('DELETE', /^\/webhooks\//, 409, USED);
+	api.failNext('PATCH', /^\/webhooks\//, 500, { statusCode: 500, message: 'Internal server error' });
+	const error = await lifecycle.delete.call(refused).catch((problem) => problem);
+	assert.ok(error instanceof NodeApiError);
+	assert.ok(refused.staticData.webhookId);
+});
+
+test('Trigger: a long workflow name is not cut inside an emoji', async (t) => {
+	const { api, baseUrl } = await standIn(t);
+	await lifecycle.create.call(hook(baseUrl, fileEvent(), {}, { workflowName: `${'x'.repeat(69)}\u{1F4C1} files` }));
+	const [{ body }] = api.calls('POST', SUBSCRIBE);
+	assert.match(body.name, /^n8n: x{69}\u{1F4C1} \([0-9a-f]{6}\)$/u);
+});
+
 // ---------------------------------------------------------------- incoming requests
 
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -437,11 +449,11 @@ const fileUploaded = {
 	text: 'File inbox/2026-12/report.csv was uploaded to Acme Payroll',
 };
 const runEventBody = (status) => ({
-	event: 'PIPELINE_RUN_EVENT',
+	event: 'PIPELINE_RUN_FINISHED',
 	timestamp: '2026-12-29T10:16:00.000Z',
 	workspaceId: 'w-1',
-	data: { id: 'run-1', status, filename: 'orders.csv', clientId: 'c-1', pipelineId: 'p-1', workspaceId: 'w-1' },
-	text: `Pipeline run run-1 status is ${status}`,
+	data: { id: 'run-1', status, filename: 'orders.csv', connectionId: 'c-1', connectionName: 'Acme', pipelineId: 'p-1', pipelineName: 'Orders' },
+	text: `Pipeline run of orders.csv finished with the status ${status}`,
 });
 
 function receive(parameters, payload, overrides = {}) {
@@ -549,7 +561,7 @@ test('Trigger: "Pipeline Run Finished" starts for the chosen statuses only', asy
 		const { result } = await receive(runEvent(), runEventBody(status));
 		assert.equal(result.workflowData[0][0].json.status, status);
 		assert.equal(result.workflowData[0][0].json.id, 'run-1');
-		assert.equal(result.workflowData[0][0].json.event, 'PIPELINE_RUN_EVENT');
+		assert.equal(result.workflowData[0][0].json.event, 'PIPELINE_RUN_FINISHED');
 	}
 	for (const status of ['pending', 'processing', 'acknowledged']) {
 		const { result } = await receive(runEvent(), runEventBody(status));

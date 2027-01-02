@@ -554,73 +554,44 @@ function createStandIn(options = {}) {
 		// ---- storage events
 		['GET', /^\/storage-events\/enabled$/, () => ({ enabled: state.features.storageEvents, sweeperEnabled: true })],
 		['GET', /^\/storage-events\/subscriptions$/, () => [...state.subscriptions.values()]],
-		['POST', /^\/storage-events\/subscriptions$/, ({ body }) => {
-			requireFields(body, ['webhookId']);
-			const webhook = state.webhooks.get(body.webhookId);
-			if (!webhook) throw problem(404, 'Webhook not found');
-			if (body.connectionId) connectionOf(body.connectionId);
-			const subscription = {
-				id: uuid(),
-				webhookId: webhook.id,
-				webhookName: webhook.name,
-				connectionId: body.connectionId ?? null,
-				connectionName: body.connectionId ? state.connections.get(body.connectionId).name : null,
-				createdAt: now(),
-			};
-			state.subscriptions.set(subscription.id, subscription);
-			return [201, subscription];
-		}],
-		['DELETE', /^\/storage-events\/subscriptions\/([^/]+)$/, ({ params }) => {
-			if (!state.subscriptions.delete(params[0])) throw problem(404, 'Subscription not found');
-			return [204, undefined];
-		}],
 
 		// ---- webhooks
-		['POST', /^\/webhooks\/zapier\/pipeline-run-events\/subscribe$/, ({ body }) => {
-			requireFields(body, ['targetUrl']);
+		['POST', /^\/webhooks\/subscriptions$/, ({ body }) => {
+			requireFields(body, ['targetUrl', 'events']);
 			refuseUnsafeShape(body.targetUrl);
+			const known = ['FILE_UPLOADED', 'PIPELINE_RUN_FINISHED'];
+			if (!Array.isArray(body.events) || body.events.some((event) => !known.includes(event))) {
+				throw problem(400, [`each value in events must be one of the following values: ${known.join(', ')}`]);
+			}
+			const files = body.events.includes('FILE_UPLOADED');
+			const runs = body.events.includes('PIPELINE_RUN_FINISHED');
+			if (runs && body.connectionId) throw problem(400, 'connectionId narrows FILE_UPLOADED only');
+			if (files && !state.features.storageEvents) {
+				throw problem(404, 'FILE_UPLOADED is not turned on for this workspace', { code: 'FEATURE_OFF' });
+			}
+			if (body.connectionId) connectionOf(body.connectionId);
+			if ([...state.webhooks.values()].some((webhook) => webhook.name === body.name)) {
+				throw problem(409, `Webhook with name ${body.name} already exists in this workspace`);
+			}
 			refuseUnsafeName(body.targetUrl);
 			const webhook = {
 				id: uuid(),
-				name: `Zapier Pipeline Run Events ${now()}`,
-				description: 'Zapier subscription for pipeline run events',
+				name: body.name ?? `Subscription ${uuid()}`,
+				description: body.description ?? null,
 				url: body.targetUrl,
-				eventType: 'PIPELINE_RUN_EVENT',
-				headers: { 'X-FileFeed-Source': 'zapier' },
+				eventType: runs ? 'PIPELINE_RUN_FINISHED' : 'GENERAL',
+				headers: null,
 				isActive: true,
 				createdAt: now(),
 				updatedAt: now(),
 				secret: crypto.randomBytes(32).toString('hex'),
 			};
 			state.webhooks.set(webhook.id, webhook);
-			return [201, { id: webhook.id, targetUrl: webhook.url }];
-		}],
-		['POST', /^\/webhooks$/, ({ body }) => {
-			requireFields(body, ['name', 'url']);
-			refuseUnsafeShape(body.url);
-			if ([...state.webhooks.values()].some((webhook) => webhook.name === body.name)) {
-				throw problem(409, `Webhook with name ${body.name} already exists in this workspace`);
+			if (files) {
+				const id = uuid();
+				state.subscriptions.set(id, { id, webhookId: webhook.id, webhookName: webhook.name, connectionId: body.connectionId ?? null, createdAt: now() });
 			}
-			refuseUnsafeName(body.url);
-			const webhook = {
-				id: uuid(),
-				name: body.name,
-				description: body.description ?? null,
-				url: body.url,
-				eventType: 'GENERAL',
-				headers: body.headers ?? {},
-				isActive: body.isActive !== false,
-				createdAt: now(),
-				updatedAt: now(),
-				secret: crypto.randomBytes(32).toString('hex'),
-			};
-			state.webhooks.set(webhook.id, webhook);
-			return [201, { ...publicWebhook(webhook), secret: webhook.secret }];
-		}],
-		['GET', /^\/webhooks\/([^/]+)\/secret$/, ({ params }) => {
-			const webhook = state.webhooks.get(params[0]);
-			if (!webhook) throw problem(404, `Webhook with ID ${params[0]} not found`);
-			return { secret: webhook.secret };
+			return [201, { id: webhook.id, secret: webhook.secret, targetUrl: webhook.url, events: body.events, connectionId: body.connectionId ?? null, name: webhook.name }];
 		}],
 		['GET', /^\/webhooks\/([^/]+)$/, ({ params }) => {
 			const webhook = state.webhooks.get(params[0]);
@@ -630,10 +601,7 @@ function createStandIn(options = {}) {
 		['PATCH', /^\/webhooks\/([^/]+)$/, ({ params, body }) => {
 			const webhook = state.webhooks.get(params[0]);
 			if (!webhook) throw problem(404, `Webhook with ID ${params[0]} not found`);
-			const known = ['name', 'description', 'url', 'isActive', 'headers'];
-			const unknown = Object.keys(body).filter((field) => !known.includes(field));
-			if (unknown.length > 0) throw problem(400, unknown.map((field) => `property ${field} should not exist`));
-			Object.assign(webhook, body, { updatedAt: now() });
+			Object.assign(webhook, body);
 			return publicWebhook(webhook);
 		}],
 		['DELETE', /^\/webhooks\/([^/]+)$/, ({ params }) => {
