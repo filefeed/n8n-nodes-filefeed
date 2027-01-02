@@ -132,8 +132,8 @@ export function describeFailure(
 		};
 	}
 	if (status === 404) {
-		// A route behind a feature that is off answers like a route that does not exist.
-		if (/^Cannot [A-Z]+ \//.test(apiMessage)) {
+		// A feature that is off has a code, or answers like a route that does not exist.
+		if (body.code === 'FEATURE_OFF' || /^Cannot [A-Z]+ \//.test(apiMessage)) {
 			return {
 				message: 'This feature is not turned on for the FileFeed workspace',
 				description:

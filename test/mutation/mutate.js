@@ -17,14 +17,14 @@ const mutations = [
 	['M02 signature: an empty secret is accepted', D + 'shared/signature.js', "if (typeof secret !== 'string' || secret === '')", "if (typeof secret !== 'string')"],
 	['M03 trigger: signature check removed', D + 'FileFeedTrigger.node.js', "if (!(0, signature_1.isValidSignature)(rawBody, headers['x-filefeed-signature'], registration.secret)) {", "if (false) {"],
 	['M04 trigger: signature over the rebuilt body, not the raw bytes', D + 'FileFeedTrigger.node.js', "const rawBody = Buffer.isBuffer(request.rawBody)\n            ? request.rawBody\n            : Buffer.from(JSON.stringify((_a = request.body) !== null && _a !== void 0 ? _a : {}));", "const rawBody = Buffer.from(JSON.stringify((_a = request.body) !== null && _a !== void 0 ? _a : {}));"],
-	['M05 trigger: any event starts a "File Uploaded" workflow', D + 'FileFeedTrigger.node.js', "if (event !== 'FILE_UPLOADED')", "if (false)"],
+	['M05 trigger: any event starts the workflow', D + 'FileFeedTrigger.node.js', "if (event !== FILEFEED_EVENTS[wanted])", "if (false)"],
 	['M06 trigger: status filter of run events removed', D + 'FileFeedTrigger.node.js', "if (!statuses.includes(String((_d = data.status) !== null && _d !== void 0 ? _d : '')))", "if (false)"],
 	['M07 trigger: no rollback when registration fails half way', D + 'FileFeedTrigger.node.js', "await unregister(this, created);", "await Promise.resolve();"],
 	['M08 trigger: deactivation hides an API fault', D + 'FileFeedTrigger.node.js', "const gone = answer.status === 404 || (answer.status >= 200 && answer.status < 300);", "const gone = true;"],
 	['M09 trigger: checkExists ignores a changed address', D + 'FileFeedTrigger.node.js', "const current = answer.body.url === this.getNodeWebhookUrl('default') &&", "const current = true &&"],
 	['M10 trigger: checkExists treats a deleted webhook as a fault', D + 'FileFeedTrigger.node.js', "if (answer.status === 404) {\n                        forget(registration);", "if (false) {\n                        forget(registration);"],
 	['M11 trigger: the connection filter is not sent', D + 'FileFeedTrigger.node.js', "...(connectionId ? { connectionId } : {})", "...{}"],
-	['M12 trigger: the zapier marker header stays on the webhook', D + 'FileFeedTrigger.node.js', "body: { name, description, headers: {} },", "body: { name, description },"],
+	['M12 trigger: the event of the node is not the one asked for', D + 'FileFeedTrigger.node.js', "events: [FILEFEED_EVENTS[event]]", "events: ['FILE_UPLOADED']"],
 	['M13 upload: the look before writing is skipped (silent replace)', D + 'shared/files.js', "    if (!overwrite) {\n        await assertNameFree(context, connectionId, destination, itemIndex);", "    if (!overwrite) {"],
 	['M14 upload: any 404 of the look counts as "name is free"', D + 'shared/files.js', "if (answer.status === 404 && /file not found/i.test(", "if (answer.status === 404 || /file not found/i.test("],
 	['M15 upload: no second try without "overwrite" on the API of today', D + 'shared/files.js', "if (answer.status === 400 && /overwrite should not exist/i.test(message)) {", "if (false) {"],
@@ -69,7 +69,7 @@ const mutations = [
 	['M54 trigger: a webhook without a secret is kept', D + 'FileFeedTrigger.node.js', "    if (created.secret)\n        return;\n    throw", "    return;\n    throw"],
 	['M55 signature: compared with ===, not in constant time', D + 'shared/signature.js', "(0, crypto_1.timingSafeEqual)(received, expected)", "received.toString() === expected.toString()"],
 	['M56 trigger: checkExists does not look for the subscription', D + 'FileFeedTrigger.node.js', "const subscribed = registration.event !== 'fileUploaded' ||", "const subscribed = true ||"],
-	['M57 trigger: any subscription counts as this one', D + 'FileFeedTrigger.node.js', ".some((subscription) => subscription.id === registration.subscriptionId)", ".some(() => true)"],
+	['M57 trigger: any subscription counts as this one', D + 'FileFeedTrigger.node.js', "subscription.webhookId === registration.webhookId", "true"],
 	['M58 trigger: the workflow gets a second parse, not the checked bytes', D + 'FileFeedTrigger.node.js', "const parsed = (0, n8n_workflow_1.jsonParse)(rawBody.toString('utf8'), { fallbackValue: null });", "const parsed = this.getBodyData();"],
 	['M59 errors: the refusal of a local webhook address is not recognised', D + 'shared/transport.js', "if (/pointing to a public address/i.test(apiMessage) ||", "if (false ||"],
 	['M60 errors: the refusal after the look-up of the host is not recognised', D + 'shared/transport.js', "        /webhook url is not allowed/i.test(apiMessage)) {", "        false) {"],
@@ -109,6 +109,7 @@ const mutations = [
 	["M94 trigger: a broken connection gets no second clean-up attempt", D + 'FileFeedTrigger.node.js', "return status === 429 || !(status >= 400 && status < 500);", "return status === 429 || status >= 500;"],
 	["M95 trigger: a fault of the server gets no second clean-up attempt", D + 'FileFeedTrigger.node.js', "return status === 429 || !(status >= 400 && status < 500);", "return status === 429 || !(status >= 400);"],
 	["M96 trigger: the package ships another wait", D + 'shared/transport.js', "cleanupRetryDelayMs: 1500", "cleanupRetryDelayMs: 15"],
+	["M97 trigger: a feature that is off reads as a connection that is gone", D + 'shared/transport.js', "body.code === 'FEATURE_OFF' || ", ""],
 ];
 
 const runTests = () => spawnSync(process.execPath, ['--test', 'test/*.test.js'], { cwd: repo, encoding: 'utf8', timeout: 180000 });
